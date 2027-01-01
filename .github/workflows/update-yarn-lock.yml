@@ -1,27 +1,24 @@
 name: Update Yarn Lockfiles
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
-    paths:
-      - 'gradle/libs.versions.toml'
-      - 'gradle/wrapper/gradle-wrapper.properties'
-      - 'build.gradle.kts'
-      - '**/build.gradle.kts'
-      - 'settings.gradle.kts'
+  workflow_run:
+    workflows: ["Build"]
+    types: [completed]
 
 permissions: {}
 
 concurrency:
-  group: update-yarn-lock-${{ github.event.pull_request.head.ref }}
+  group: update-yarn-lock-${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: false
 
 jobs:
   update-yarn-lock:
     if: >-
-      github.event.pull_request.user.login == 'dependabot[bot]' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      startsWith(github.event.pull_request.head.ref, 'dependabot/gradle/')
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/gradle/')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -32,7 +29,7 @@ jobs:
       - name: Checkout PR branch
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.head.ref }}
+          ref: ${{ github.event.workflow_run.head_branch }}
           token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 1
 
@@ -53,7 +50,7 @@ jobs:
       - name: Commit and push updated lockfiles
         id: update
         env:
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REF: ${{ github.event.workflow_run.head_branch }}
         run: |
           if [ -n "$(git status --porcelain kotlin-js-store)" ]; then
             git config user.name "github-actions[bot]"
