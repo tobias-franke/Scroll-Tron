@@ -1,0 +1,174 @@
+name: Update Yarn Lockfiles
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'gradle/libs.versions.toml'
+      - 'gradle/wrapper/gradle-wrapper.properties'
+      - 'build.gradle.kts'
+      - '**/build.gradle.kts'
+      - 'settings.gradle.kts'
+
+permissions: {}
+
+concurrency:
+  group: update-yarn-lock-${{ github.event.pull_request.head.ref }}
+  cancel-in-progress: false
+
+jobs:
+  update-yarn-lock:
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'dependabot/gradle/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      updated: ${{ steps.update.outputs.updated }}
+      head_sha: ${{ steps.update.outputs.head_sha }}
+    steps:
+      - name: Checkout PR branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 1
+
+      - name: Set up JDK
+        uses: actions/setup-java@v6.3.0
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+
+      - name: Upgrade Yarn lockfiles
+        run: ./gradlew kotlinUpgradeYarnLock kotlinWasmUpgradeYarnLock
+
+      - name: Commit and push updated lockfiles
+        id: update
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          if [ -n "$(git status --porcelain kotlin-js-store)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add kotlin-js-store
+            git commit -m "chore(deps): update yarn lockfiles"
+            git push origin "HEAD:$HEAD_REF"
+            echo "updated=true" >> "$GITHUB_OUTPUT"
+            echo "head_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          else
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  verify-jvm:
+    needs: update-yarn-lock
+    if: needs.update-yarn-lock.outputs.updated == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.update-yarn-lock.outputs.head_sha }}
+
+      - name: Set up JDK
+        uses: actions/setup-java@v6.3.0
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+
+      - name: Build and test JVM
+        id: build
+        run: |
+          ./gradlew :composeApp:compileKotlinJvm
+          ./gradlew :composeApp:jvmTest
+
+      - name: Report build-jvm check
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ needs.update-yarn-lock.outputs.head_sha }}
+          OUTCOME: ${{ steps.build.outcome }}
+          JOB_STATUS: ${{ job.status }}
+          DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$OUTCOME" = "success" ]; then
+            CONCLUSION="success"
+          elif [ "$JOB_STATUS" = "cancelled" ]; then
+            CONCLUSION="cancelled"
+          else
+            CONCLUSION="failure"
+          fi
+          gh api \
+            --method POST \
+            "repos/$GITHUB_REPOSITORY/check-runs" \
+            -f name="build-jvm" \
+            -f head_sha="$HEAD_SHA" \
+            -f status="completed" \
+            -f conclusion="$CONCLUSION" \
+            -f details_url="$DETAILS_URL"
+
+  verify-web:
+    needs: update-yarn-lock
+    if: needs.update-yarn-lock.outputs.updated == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.update-yarn-lock.outputs.head_sha }}
+
+      - name: Set up JDK
+        uses: actions/setup-java@v6.3.0
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+
+      - name: Build Web (WASM + JS)
+        id: build
+        run: ./gradlew :composeApp:composeCompatibilityBrowserDistribution :composeApp:verifyWasmLinkage
+
+      - name: Report build-web check
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ needs.update-yarn-lock.outputs.head_sha }}
+          OUTCOME: ${{ steps.build.outcome }}
+          JOB_STATUS: ${{ job.status }}
+          DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$OUTCOME" = "success" ]; then
+            CONCLUSION="success"
+          elif [ "$JOB_STATUS" = "cancelled" ]; then
+            CONCLUSION="cancelled"
+          else
+            CONCLUSION="failure"
+          fi
+          gh api \
+            --method POST \
+            "repos/$GITHUB_REPOSITORY/check-runs" \
+            -f name="build-web" \
+            -f head_sha="$HEAD_SHA" \
+            -f status="completed" \
+            -f conclusion="$CONCLUSION" \
+            -f details_url="$DETAILS_URL"
